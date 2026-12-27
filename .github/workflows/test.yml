@@ -1,0 +1,50 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 语法检查
+        run: |
+          bash -n cs.sh
+          sh -n install.sh
+          bash -n tests/test_cs.sh
+      - name: ShellCheck
+        run: shellcheck -S error cs.sh install.sh tests/test_cs.sh
+      - name: 单元测试
+        run: bash tests/test_cs.sh
+
+  distro:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:24.04
+          - debian:12
+          - rockylinux:9
+          - fedora:latest
+          - alpine:latest
+          - archlinux:latest
+          - opensuse/leap:15.6
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装与实网冒烟测试 (${{ matrix.image }})
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "${{ matrix.image }}" sh -c '
+            set -e
+            CS_LOCAL=/src/cs.sh sh /src/install.sh
+            export PATH="/usr/local/bin:$PATH"
+            bash /src/tests/test_cs.sh
+            cs --version
+            cs -l --no-color > /dev/null
+            cs --no-color github.com
+            cs --no-color -j 4 -c tech
+            cs --no-color example.com cloudflare.com
+          '

@@ -1,0 +1,17 @@
+# cs 自定义站点配置示例
+# 复制到 ~/.config/cs/sites.conf 后生效：
+#   mkdir -p ~/.config/cs && cp sites.conf.example ~/.config/cs/sites.conf
+#
+# 格式: 分类|显示名|域名      （也可简写为 分类|域名）
+# - 分类可以是内置分类（stream/ai/social/bank/tech/game/cn），会追加到该分类中
+# - 也可以是新分类名（英文/数字），会自动出现在交互菜单中，可用 cs -c 分类名 测试
+# - 以 # 开头的行为注释
+
+# 追加到内置流媒体分类
+stream|Viu|www.viu.com
+stream|myTV SUPER|www.mytvsuper.com
+stream|Bahamut|ani.gamer.com.tw
+
+# 新建自定义分类
+mysite|我的博客|example.com
+mysite|my-api.example.com
