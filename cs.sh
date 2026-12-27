@@ -403,7 +403,7 @@ ip_geo() {
 # 解析 ip-api.com/batch 返回的 JSON 数组并输出 "ip|cc|city|org" 多行
 geo_batch_parse() {
     local line q st cc city org
-    printf '%s' "$1" | tr -d '\r\n' | tr '{' '\n' | while read -r line; do
+    printf '%s\n' "$1" | tr -d '\r\n' | tr '{' '\n' | while read -r line || [ -n "$line" ]; do
         case "$line" in *\"query\"*) ;; *) continue ;; esac
         st=$(json_get "$line" status)
         [ "$st" = "success" ] || continue
