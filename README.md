@@ -51,7 +51,7 @@ cs -a                     # 测试全部内置网站
 cs -l                     # 查看所有分类与站点
 cs -4 chatgpt.com         # 仅测 IPv4（-6 仅测 IPv6）
 cs -x socks5h://127.0.0.1:1080 -c ai   # 通过本机代理入站测试
-cs -j 10 -a               # 10 并发
+cs -j 20 -a               # 20 并发（默认 16 并发）
 cs --update               # 更新
 ```
 
@@ -84,9 +84,9 @@ stream|Viu|www.viu.com
 单站检测：
 
 ```text
-🎯 目标: chatgpt.com
+[目标] chatgpt.com
 
-▶ IPv4 链路
+>> IPv4 链路
   HTTPS连接  : HTTP 200 | 对端 104.18.32.47 | 延迟 2ms
   DNS解析    : 本机 104.18.32.47  /  公共DoH 104.18.32.47
   DNS判定    : 一致，未发现 DNS 分流
@@ -94,25 +94,25 @@ stream|Viu|www.viu.com
   目标站回显 : 104.28.212.10  (地区 JP | CF节点 NRT | WARP=on)
   真实出口   : 104.28.212.10  JP Tokyo | AS13335 Cloudflare
   判定方式   : Trace 直测（目标站直接回显访客 IP，结果最可靠）
-  分流结论   : ⚡分流  与默认出口 1.2.3.4 不同，命中分流规则
+  分流结论   : [分流]  与默认出口 1.2.3.4 不同，命中分流规则
 ```
 
 批量检测：
 
 ```text
-[ 🤖 AI ]
-  站点             栈  出口IP           地区 运营商/ASN                 检测方式       状态 延迟    标记
-  ChatGPT          v4  104.28.212.10    JP   AS13335 Cloudflare         Trace直测      200  2ms     ⚡分流
-  Claude           v4  104.28.212.10    JP   AS13335 Cloudflare         Trace直测      403  3ms     ⚡分流
-  Gemini           v4  1.2.3.4          US   AS906 DMIT                 默认路由*      200  1ms     默认
-[ 🎬 流媒体 ]
-  Netflix          v4  5.6.7.8          SG   AS9009 M247                DNS解锁*       200  35ms    🔓DNS解锁
+[ AI ]
+  站点             栈  出口IP           地区 运营商/ASN                 检测方式     状态 延迟    标记
+  ChatGPT          v4  104.28.212.10    JP   AS13335 Cloudflare         Trace直测    200  2ms     [分流]
+  Claude           v4  104.28.212.10    JP   AS13335 Cloudflare         Trace直测    403  3ms     [分流]
+  Gemini           v4  1.2.3.4          US   AS906 DMIT                 默认路由*    200  1ms     [默认]
+[ 流媒体 ]
+  Netflix          v4  5.6.7.8          SG   AS9009 M247                DNS解锁*     200  35ms    [DNS解锁]
 
-📊 出口汇总
+[出口汇总]
   104.28.212.10    JP Tokyo | AS13335 Cloudflare (分流出口)
-    ← (2) ChatGPT, Claude
+    <- (2) ChatGPT, Claude
   1.2.3.4          US Los Angeles | AS906 DMIT (本机默认出口)
-    ← (1) Gemini
+    <- (1) Gemini
 ```
 
 ## 🔬 检测原理

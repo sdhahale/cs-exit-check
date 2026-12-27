@@ -96,6 +96,21 @@ eq "route6 dev" "$(kv_after "$RT6" dev)" "warp"
 eq "pick_ip 4" "$(printf 'x.cdn.com.\n1.2.3.4\n' | pick_ip 4)" "1.2.3.4"
 eq "pick_ip 6 过滤映射地址" "$(printf '::ffff:1.2.3.4\n2001:db8::1\n' | pick_ip 6)" "2001:db8::1"
 
+echo "== CF 响应头 / 批量 GeoIP 解析 / 快速 DNS 判定 =="
+ok  "CF-Ray 响应头"       'is_cf_hdr "$(printf "HTTP/2 200\r\ncf-ray: 8abc-NRT\r\n")"'
+ok  "Server Cloudflare"   'is_cf_hdr "$(printf "HTTP/2 403\r\nServer: cloudflare\r\n")"'
+nok "非 CF 响应头"        'is_cf_hdr "$(printf "HTTP/2 200\r\nserver: gws\r\n")"'
+eq  "clean_org 去后缀"    "$(clean_org 'AS13335 Cloudflare, Inc.')" "AS13335 Cloudflare"
+B1='[{"status":"success","countryCode":"US","city":"Los Angeles","isp":"Cloudflare","as":"AS13335 Cloudflare, Inc.","query":"1.1.1.1"},{"status":"fail","query":"10.0.0.1"},{"status":"success","countryCode":"JP","city":"Tokyo","isp":"KDDI","as":"AS2516 KDDI","query":"8.8.4.4"}]'
+BR=$(geo_batch_parse "$B1")
+eq  "批量 GeoIP 条数"     "$(printf '%s\n' "$BR" | grep -c '|')" "2"
+eq  "批量 GeoIP 第一条"   "$(printf '%s\n' "$BR" | head -n1)" "1.1.1.1|US|Los Angeles|AS13335 Cloudflare"
+eq  "批量 GeoIP 第二条"   "$(printf '%s\n' "$BR" | tail -n1)" "8.8.4.4|JP|Tokyo|AS2516 KDDI"
+eq  "快速 DNS FakeIP"     "$(detect_dns_fast example.com 198.18.0.1 93.184.216.34)" "fakeip"
+eq  "快速 DNS 相同"       "$(detect_dns_fast example.com 1.2.3.4 1.2.3.4)" ""
+eq  "快速 DNS 同/24"      "$(detect_dns_fast example.com 1.2.3.4 1.2.3.99)" ""
+eq  "快速 DNS 需查Geo"    "$(detect_dns_fast example.com 1.2.3.4 5.6.7.8)" "need_geo"
+
 echo "== 显示宽度 =="
 strw "abc";        eq "ASCII 宽度" "$_W" "3"
 strw "中文";       eq "中文宽度"   "$_W" "4"
@@ -127,7 +142,7 @@ ok "自定义分类出现在列表" "cat_list | grep -qx mysite"
 rm -f "$TMPC"
 
 echo "== 参数解析 =="
-DOMAINS=(); IP_MODE=""; CATS=""; JOBS=6; PROXY=""; ACTION=""
+DOMAINS=(); IP_MODE=""; CATS=""; JOBS=16; PROXY=""; ACTION=""
 parse_args -4 -c ai,stream -j 10 -x socks5h://127.0.0.1:1080 a.com b.com
 eq "-4"      "$IP_MODE" "4"
 eq "-c"      "$CATS" "ai,stream"

@@ -130,7 +130,7 @@ do_install() {
     rm -f "$tmp"
 
     ver=$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$dest" | head -n1)
-    ok "已安装 cs v${ver} → $dest"
+    ok "已安装 cs v${ver} -> $dest"
 
     case ":$PATH:" in
         *":$BIN_DIR:"*) ;;

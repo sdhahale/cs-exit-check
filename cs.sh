@@ -9,15 +9,15 @@
 #  CS_EXIT_CHECK_MARKER  (安装/更新校验标记，请勿删除)
 #
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 REPO="${CS_REPO:-sdhahale/cs-exit-check}"
 BRANCH="${CS_BRANCH:-main}"
 CS_MIRROR="${CS_MIRROR:-}"
 RAW_URL="${CS_MIRROR}https://raw.githubusercontent.com/${REPO}/${BRANCH}"
 
 # ---------------------------- 默认参数 ----------------------------
-TIMEOUT=8          # 单个请求最大耗时(秒)
-JOBS=6             # 批量测试并发数
+TIMEOUT=4          # 单个请求最大耗时(秒)
+JOBS=16            # 批量测试并发数
 IP_MODE=""         # 空=系统默认 | 4 | 6
 PROXY=""           # 代理地址
 CATS=""            # 要测试的分类
@@ -114,15 +114,15 @@ EOF
 
 cat_title() {
     case "$1" in
-        stream) echo "🎬 流媒体" ;;
-        ai)     echo "🤖 AI" ;;
-        social) echo "💬 社交" ;;
-        bank)   echo "🏦 银行支付" ;;
-        tech)   echo "💻 微软/苹果/谷歌" ;;
-        game)   echo "🎮 游戏/购物" ;;
-        cn)     echo "🇨🇳 国内常用" ;;
-        custom) echo "📝 自定义" ;;
-        *)      echo "📁 $1" ;;
+        stream) echo "流媒体" ;;
+        ai)     echo "AI" ;;
+        social) echo "社交" ;;
+        bank)   echo "银行支付" ;;
+        tech)   echo "微软/苹果/谷歌" ;;
+        game)   echo "游戏/购物" ;;
+        cn)     echo "国内常用" ;;
+        custom) echo "自定义" ;;
+        *)      echo "$1" ;;
     esac
 }
 
@@ -141,7 +141,7 @@ warn() { printf '%s\n' "${Y}[警告]${N} $*" >&2; }
 err()  { printf '%s\n' "${R}[错误]${N} $*" >&2; }
 die()  { err "$*"; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
-nap()  { sleep 0.2 2>/dev/null || sleep 1; }
+nap()  { sleep 0.1 2>/dev/null || sleep 1; }
 line() { printf '%s\n' "${D}------------------------------------------------------------------------------${N}"; }
 dline() { printf '%s\n' "${B}==============================================================================${N}"; }
 
@@ -227,6 +227,11 @@ trace_field() {
     printf '%s\n' "$1" | tr -d '\r' | sed -n "s/^$2=//p" | head -n1
 }
 
+# 判断 HTTP 响应头是否属于 Cloudflare
+is_cf_hdr() {
+    printf '%s\n' "$1" | tr -d '\r' | grep -Eiq '^(cf-ray:|server:[[:space:]]*cloudflare)'
+}
+
 # 从 "ip route get" 输出中取关键字后的值: kv_after '<text>' dev
 kv_after() {
     printf '%s\n' "$1" | awk -v k="$2" '{for(i=1;i<NF;i++) if($i==k){print $(i+1); exit}}'
@@ -247,15 +252,22 @@ pick_ip() {
 
 asn_of() { printf '%s' "$1" | grep -Eo '^AS[0-9]+' | head -n1; }
 
+# 清理运营商名称后缀
+clean_org() {
+    local o="$1"
+    o="${o%, Inc.}"; o="${o%, LLC}"; o="${o% Inc.}"; o="${o% LLC}"
+    printf '%s' "$o"
+}
+
 # ---------------------------- 网络层 ----------------------------
 build_curl() {
-    local ct=5
-    [ "$TIMEOUT" -lt 5 ] 2>/dev/null && ct="$TIMEOUT"
+    local ct=3
+    [ "$TIMEOUT" -lt 3 ] 2>/dev/null && ct="$TIMEOUT"
     CURL_OPTS=(-s -g --connect-timeout "$ct" --max-time "$TIMEOUT" -A "$UA")
     if [ -n "$PROXY" ]; then CURL_OPTS+=(-x "$PROXY"); fi
 }
 ccurl() { curl "${CURL_OPTS[@]}" "$@" 2>/dev/null; }
-lcurl() { ccurl -L --max-redirs 3 "$@"; }
+lcurl() { ccurl -L --max-redirs 2 "$@"; }
 
 # 获取指定协议栈的公网出口 IP: get_ip 4|6 [额外 curl 参数...]
 get_ip() {
@@ -267,7 +279,7 @@ get_ip() {
         urls=("https://api.ipify.org" "https://ipv4.icanhazip.com" "https://1.1.1.1/cdn-cgi/trace")
     fi
     for u in "${urls[@]}"; do
-        out=$(ccurl "-$fam" "$@" --max-time 6 "$u")
+        out=$(ccurl "-$fam" "$@" --connect-timeout 2 --max-time 3 "$u")
         case "$out" in
             *ip=*) ip=$(trace_field "$out" ip) ;;
             *)     ip="$out" ;;
@@ -283,7 +295,7 @@ get_ip() {
 get_ip_any() {
     local u out ip
     for u in "https://api64.ipify.org" "https://1.1.1.1/cdn-cgi/trace" "https://icanhazip.com"; do
-        out=$(ccurl --max-time 8 "$u")
+        out=$(ccurl --connect-timeout 3 --max-time 5 "$u")
         case "$out" in *ip=*) ip=$(trace_field "$out" ip) ;; *) ip="$out" ;; esac
         ip=$(printf '%s' "$ip" | tr -d ' \r\n\t')
         is_ip "$ip" && { echo "$ip"; return 0; }
@@ -301,10 +313,10 @@ dns_local() {
         else r=$(getent ahostsv4 "$d" 2>/dev/null | awk '{print $1}' | pick_ip 4); fi
     fi
     if [ -z "$r" ] && have dig; then
-        r=$(dig +short +time=3 +tries=1 "$t" "$d" 2>/dev/null | pick_ip "$f")
+        r=$(dig +short +time=2 +tries=1 "$t" "$d" 2>/dev/null | pick_ip "$f")
     fi
     if [ -z "$r" ] && have host; then
-        r=$(host -W 3 -t "$t" "$d" 2>/dev/null | awk '{print $NF}' | pick_ip "$f")
+        r=$(host -W 2 -t "$t" "$d" 2>/dev/null | awk '{print $NF}' | pick_ip "$f")
     fi
     if [ -z "$r" ] && have nslookup; then
         r=$(nslookup -type="$t" "$d" 2>/dev/null | awk '/^Name:/{f=1;next} f && /^Address/{for(i=2;i<=NF;i++) print $i}' | pick_ip "$f")
@@ -319,14 +331,14 @@ dns_doh() {
     for u in "https://1.1.1.1/dns-query?name=$d&type=$t" \
              "https://8.8.8.8/resolve?name=$d&type=$t" \
              "https://223.5.5.5/resolve?name=$d&type=$t"; do
-        j=$(ccurl --max-time 5 -H 'accept: application/dns-json' "$u")
+        j=$(ccurl --connect-timeout 2 --max-time 3 -H 'accept: application/dns-json' "$u")
         r=$(doh_parse "$j" "$t")
         if is_ip "$r"; then echo "$r"; return 0; fi
     done
     return 1
 }
 
-# 内核路由查询: route_get ip  → 设置 RT_DEV / RT_SRC
+# 内核路由查询: route_get ip -> 设置 RT_DEV / RT_SRC
 route_get() {
     RT_DEV=""; RT_SRC=""
     [ "$HAS_IP_CMD" = 1 ] || return 1
@@ -336,6 +348,14 @@ route_get() {
     RT_DEV=$(kv_after "$o" dev)
     RT_SRC=$(kv_after "$o" src)
     [ -n "$RT_DEV" ]
+}
+
+# 原子写入缓存文件（并发安全）: cache_write file content
+cache_write() {
+    local tmpf="$1.$$.$RANDOM"
+    printf '%s' "$2" > "$tmpf" 2>/dev/null && mv -f "$tmpf" "$1" 2>/dev/null
+    rm -f "$tmpf" 2>/dev/null
+    return 0
 }
 
 # 绑定指定网卡/源地址查询出口 IP（带缓存）: exit_by_dev dev src 4|6
@@ -349,39 +369,106 @@ exit_by_dev() {
     printf '%s' "$ip"
 }
 
-# 原子写入缓存文件（并发安全）: cache_write file content
-cache_write() {
-    local tmpf="$1.$$.$RANDOM"
-    printf '%s' "$2" > "$tmpf" 2>/dev/null && mv -f "$tmpf" "$1" 2>/dev/null
-    rm -f "$tmpf" 2>/dev/null
-    return 0
+geo_cache_file() {
+    printf '%s/geo_%s' "$GEO_CACHE" "$(printf '%s' "$1" | tr ':.' '__')"
 }
 
-# IP 归属地查询（多源回退 + 缓存）: ip_geo ip → "国家代码|城市|ASN 运营商"
+# IP 归属地查询（多源回退 + 缓存）: ip_geo ip -> "国家代码|城市|ASN 运营商"
 ip_geo() {
     local ip="$1" f j cc="" city="" org="" asn tok=""
     [ -z "$ip" ] && return 0
     if is_private "$ip"; then echo "LAN||内网/保留地址"; return 0; fi
-    f="$GEO_CACHE/geo_$(printf '%s' "$ip" | tr ':.' '__')"
+    f=$(geo_cache_file "$ip")
     if [ -s "$f" ]; then cat "$f"; return 0; fi
     [ -n "${IPINFO_TOKEN:-}" ] && tok="?token=$IPINFO_TOKEN"
-    j=$(ccurl --max-time 6 "https://ipinfo.io/$ip/json$tok")
+    j=$(ccurl --connect-timeout 2 --max-time 4 "https://ipinfo.io/$ip/json$tok")
     cc=$(json_get "$j" country); city=$(json_get "$j" city); org=$(json_get "$j" org)
     if [ -z "$cc" ]; then
-        j=$(ccurl --max-time 6 "http://ip-api.com/json/$ip?fields=status,countryCode,city,as,isp")
+        j=$(ccurl --connect-timeout 2 --max-time 4 "http://ip-api.com/json/$ip?fields=status,countryCode,city,as,isp")
         cc=$(json_get "$j" countryCode); city=$(json_get "$j" city); org=$(json_get "$j" as)
         [ -z "$org" ] && org=$(json_get "$j" isp)
     fi
     if [ -z "$cc" ]; then
-        j=$(ccurl --max-time 6 "https://api.ip.sb/geoip/$ip")
+        j=$(ccurl --connect-timeout 2 --max-time 4 "https://api.ip.sb/geoip/$ip")
         cc=$(json_get "$j" country_code); city=$(json_get "$j" city)
         asn=$(json_get "$j" asn); org=$(json_get "$j" asn_organization)
         [ -n "$asn" ] && org="AS$asn $org"
     fi
     [ -z "$cc" ] && { echo "??||"; return 0; }
-    org="${org%, Inc.}"; org="${org%, LLC}"; org="${org% Inc.}"; org="${org% LLC}"
+    org=$(clean_org "$org")
     cache_write "$f" "$cc|$city|$org"
     printf '%s|%s|%s\n' "$cc" "$city" "$org"
+}
+
+# 解析 ip-api.com/batch 返回的 JSON 数组并输出 "ip|cc|city|org" 多行
+geo_batch_parse() {
+    local line q st cc city org
+    printf '%s' "$1" | tr -d '\r\n' | tr '{' '\n' | while read -r line; do
+        case "$line" in *\"query\"*) ;; *) continue ;; esac
+        st=$(json_get "$line" status)
+        [ "$st" = "success" ] || continue
+        q=$(json_get "$line" query)
+        cc=$(json_get "$line" countryCode)
+        city=$(json_get "$line" city)
+        org=$(json_get "$line" as)
+        [ -z "$org" ] && org=$(json_get "$line" isp)
+        org=$(clean_org "$org")
+        [ -n "$q" ] && [ -n "$cc" ] && printf '%s|%s|%s|%s\n' "$q" "$cc" "$city" "$org"
+    done
+}
+
+# 批量预取多个 IP 的归属地（ip-api.com/batch 一次查最多 100 个，失败时并发回退）
+geo_prefetch_batch() { # 参数: IP 列表（换行或空格分隔）
+    local ips=() miss=() ip f payload chunk resp cnt=0 i line q cc city org
+    for ip in $1; do
+        is_ip "$ip" || continue
+        is_private "$ip" && continue
+        f=$(geo_cache_file "$ip")
+        [ -s "$f" ] && continue
+        ips+=("$ip")
+    done
+    [ ${#ips[@]} -eq 0 ] && return 0
+
+    # 每 95 个 IP 组装一次批量请求
+    chunk=""
+    for ip in "${ips[@]}"; do
+        chunk="${chunk}${chunk:+,}\"$ip\""
+        cnt=$((cnt + 1))
+        if [ "$cnt" -ge 95 ]; then
+            resp=$(ccurl --connect-timeout 3 --max-time 6 -X POST -H 'Content-Type: application/json' \
+                -d "[$chunk]" "http://ip-api.com/batch?fields=query,status,countryCode,city,as,isp")
+            if [ -n "$resp" ]; then
+                geo_batch_parse "$resp" | while IFS='|' read -r q cc city org; do
+                    [ -n "$q" ] && cache_write "$(geo_cache_file "$q")" "$cc|$city|$org"
+                done
+            fi
+            chunk=""; cnt=0
+        fi
+    done
+    if [ "$cnt" -gt 0 ]; then
+        resp=$(ccurl --connect-timeout 3 --max-time 6 -X POST -H 'Content-Type: application/json' \
+            -d "[$chunk]" "http://ip-api.com/batch?fields=query,status,countryCode,city,as,isp")
+        if [ -n "$resp" ]; then
+            geo_batch_parse "$resp" | while IFS='|' read -r q cc city org; do
+                [ -n "$q" ] && cache_write "$(geo_cache_file "$q")" "$cc|$city|$org"
+            done
+        fi
+    fi
+
+    # 兜底：若批量接口有漏网 IP，并发回退单查
+    for ip in "${ips[@]}"; do
+        f=$(geo_cache_file "$ip")
+        [ -s "$f" ] || miss+=("$ip")
+    done
+    if [ ${#miss[@]} -gt 0 ]; then
+        i=0
+        for ip in "${miss[@]}"; do
+            ( ip_geo "$ip" >/dev/null ) </dev/null >/dev/null 2>&1 &
+            i=$((i + 1))
+            if [ $((i % 8)) -eq 0 ]; then wait; fi
+        done
+        wait
+    fi
 }
 
 geo_brief() { # "US Los Angeles | AS906 DMIT"
@@ -394,41 +481,99 @@ EOF
 }
 
 # ---------------------------- 分析引擎 ----------------------------
-# DNS 解锁 / 劫持 / FakeIP 检测 → 设置 R_DNS: ""|fakeip|hosts|unlock
-detect_dns() {
-    local d="$1" lo="$R_LOCAL" doh="$R_DOH" g1 g2 a1 a2 org1
-    R_DNS=""
+# DNS 轻量本地判定（不发起 GeoIP 请求）-> 输出: ""|fakeip|hosts|unlock|need_geo
+detect_dns_fast() {
+    local d="$1" lo="$2" doh="$3"
     [ -z "$lo" ] && return 0
     is_ip "$d" && return 0
-    if is_fakeip "$lo"; then R_DNS=fakeip; return 0; fi
+    if is_fakeip "$lo"; then echo "fakeip"; return 0; fi
     if [ -r /etc/hosts ] && awk -v d="$d" '$1 !~ /^#/ {for(i=2;i<=NF;i++) if($i==d) f=1} END{exit !f}' /etc/hosts; then
-        R_DNS=hosts; return 0
+        echo "hosts"; return 0
     fi
     [ -z "$doh" ] && return 0
     [ "$lo" = "$doh" ] && return 0
-    if is_private "$lo"; then R_DNS=unlock; return 0; fi
+    if is_private "$lo"; then echo "unlock"; return 0; fi
     if is_ip4 "$lo" && [ "${lo%.*}" = "${doh%.*}" ]; then return 0; fi
+    echo "need_geo"
+}
+
+# DNS GeoIP 对比判定（基于已缓存或即时 GeoIP）-> 输出: "unlock" 或 ""
+detect_dns_geo() {
+    local lo="$1" doh="$2" g1 g2 a1 a2 org1
     g1=$(ip_geo "$lo"); g2=$(ip_geo "$doh")
     a1=$(asn_of "${g1##*|}"); a2=$(asn_of "${g2##*|}")
     { [ -z "$a1" ] || [ -z "$a2" ] || [ "$a1" = "$a2" ]; } && return 0
     org1="${g1##*|}"
     if printf '%s' "$org1" | grep -Eiq "$CDN_RE"; then return 0; fi
-    R_DNS=unlock
+    echo "unlock"
 }
 
-# 核心：分析一个域名在指定协议栈下的真实出口: analyze domain [4|6]
+# 完整 DNS 判定 -> 设置 R_DNS: ""|fakeip|hosts|unlock
+detect_dns() {
+    local hint
+    hint=$(detect_dns_fast "$1" "$R_LOCAL" "$R_DOH")
+    if [ "$hint" = "need_geo" ]; then
+        R_DNS=$(detect_dns_geo "$R_LOCAL" "$R_DOH")
+    else
+        R_DNS="$hint"
+    fi
+}
+
+# 计算最终分流标记（需要 GeoIP 已可用）-> 输出 flag
+compute_flag() {
+    local dns="$1" code="$2" trace="$3" ex="$4" def="$5" dev="$6" ddev="$7" src="$8" dsrc="$9" g1 g2
+    if [ "$dns" = "unlock" ]; then echo "unlock"
+    elif [ "$dns" = "fakeip" ]; then echo "fakeip"
+    elif [ "$dns" = "hosts" ]; then echo "hosts"
+    elif [ "$code" = "000" ] && [ "$trace" != 1 ]; then echo "fail"
+    elif [ -z "$ex" ]; then echo "unknown"
+    elif [ -n "$def" ] && [ "$ex" != "$def" ]; then
+        # 同网卡、同源地址、同 ASN：视为同一出口池（如 WARP 出口池轮换），不算分流
+        if [ -z "$PROXY" ] && [ -n "$dev" ] && [ "$dev" = "$ddev" ] && [ "$src" = "$dsrc" ]; then
+            g1=$(ip_geo "$ex"); g2=$(ip_geo "$def")
+            if [ -n "$(asn_of "${g1##*|}")" ] && [ "$(asn_of "${g1##*|}")" = "$(asn_of "${g2##*|}")" ]; then
+                echo "default"; return 0
+            fi
+        fi
+        echo "split"
+    else
+        echo "default"
+    fi
+}
+
+# 核心：分析一个域名在指定协议栈下的真实出口: analyze domain [4|6] [batch: 0|1]
 analyze() {
-    local d="$1" fam="$2" fo="" out tc ta t ip sf def ddev dsrc tip tfo g1 g2
+    local d="$1" fam="$2" batch="${3:-0}" fo="" out tc ta t ip sf def ddev dsrc tip tfo hdr hdrf dohf dohfam="" dohpid=""
     R_DOMAIN="$d"; R_STACK=""; R_CODE="000"; R_LAT="-"; R_REMOTE=""; R_LOCAL=""; R_DOH=""
     R_EXIT=""; R_METHOD=""; R_FLAG=""; R_DEV=""; R_SRC=""; R_TLOC=""; R_WARP=""; R_COLO=""; R_DNS=""; R_TRACE=0
     if [ -n "$fam" ] && [ -z "$PROXY" ]; then fo="-$fam"; fi
 
-    # 1) HTTPS 实际连接：状态码 / 对端 IP / 延迟
-    out=$(ccurl ${fo:+"$fo"} -o /dev/null -w '%{http_code}|%{remote_ip}|%{time_connect}|%{time_appconnect}' "https://$d/")
+    hdrf="$WORK/hdr_$$_$RANDOM"
+    dohf="$WORK/doh_$$_$RANDOM"
+
+    # 0) 并行发起公共 DoH 解析，与 HTTPS 探测重叠省时间
+    if ! is_ip "$d"; then
+        dohfam="${fam:-4}"
+        ( dns_doh "$d" "$dohfam" > "$dohf" ) </dev/null 2>/dev/null &
+        dohpid=$!
+    fi
+
+    # 1) HTTPS 轻量 HEAD 探测（仅拿状态码、对端 IP、延迟与响应头，不下载正文）
+    local crc=0
+    out=$(ccurl ${fo:+"$fo"} -I -D "$hdrf" -o /dev/null -w '%{http_code}|%{remote_ip}|%{time_connect}|%{time_appconnect}' "https://$d/") || crc=$?
     IFS='|' read -r R_CODE R_REMOTE tc ta <<EOF
 $out
 EOF
     case "$R_CODE" in ''|*[!0-9]*) R_CODE="000" ;; esac
+    # 极少数站点禁止 HEAD 主动断开时回退一次轻量 Range GET；超时(28)/解析失败(6)/拒连(7)不重复等
+    if [ "$R_CODE" = "000" ] && [ "$crc" != 28 ] && [ "$crc" != 6 ] && [ "$crc" != 7 ]; then
+        out=$(ccurl ${fo:+"$fo"} -r 0-2048 -D "$hdrf" -o /dev/null -w '%{http_code}|%{remote_ip}|%{time_connect}|%{time_appconnect}' "https://$d/")
+        IFS='|' read -r R_CODE R_REMOTE tc ta <<EOF
+$out
+EOF
+        case "$R_CODE" in ''|*[!0-9]*) R_CODE="000" ;; esac
+    fi
+    hdr=$(cat "$hdrf" 2>/dev/null); rm -f "$hdrf"
     if [ -n "$PROXY" ]; then R_REMOTE=""; tc="$ta"; fi
     if [ "$R_CODE" != "000" ] && [ -n "$tc" ]; then
         R_LAT=$(awk -v t="$tc" 'BEGIN{printf "%dms", t*1000}')
@@ -452,31 +597,49 @@ EOF
         if is_ip6 "$R_LOCAL"; then R_STACK="v6"; elif is_ip4 "$R_LOCAL"; then R_STACK="v4"; fi
         sf="${R_STACK#v}"
     fi
-    if is_ip "$d"; then R_DOH="$d"; else R_DOH=$(dns_doh "$d" "${sf:-4}"); fi
-    detect_dns "$d"
+    if [ -n "$dohpid" ]; then wait "$dohpid" 2>/dev/null; fi
+    if is_ip "$d"; then
+        R_DOH="$d"
+    elif [ -n "$sf" ] && [ "$sf" != "$dohfam" ]; then
+        R_DOH=$(dns_doh "$d" "$sf")
+    else
+        R_DOH=$(cat "$dohf" 2>/dev/null)
+    fi
+    rm -f "$dohf"
 
-    # 4) 目标站 Trace 直测（Cloudflare 站点会直接回显它看到的访客 IP）
-    if ! is_ip "$d"; then
-        tfo=""; if [ -z "$PROXY" ] && [ -n "$sf" ]; then tfo="-$sf"; fi
-        t=$(lcurl ${tfo:+"$tfo"} "https://$d/cdn-cgi/trace")
-        case "$t" in
-            *fl=*)
-                ip=$(trace_field "$t" ip)
-                if is_ip "$ip"; then
-                    R_EXIT="$ip"; R_TRACE=1; R_METHOD="Trace直测"
-                    R_TLOC=$(trace_field "$t" loc); R_WARP=$(trace_field "$t" warp); R_COLO=$(trace_field "$t" colo)
-                    if [ -z "$fam" ] && [ -z "$PROXY" ]; then
-                        if is_ip6 "$ip"; then R_STACK="v6"; else R_STACK="v4"; fi
-                        sf="${R_STACK#v}"
+    if [ "$batch" = 1 ]; then
+        R_DNS=$(detect_dns_fast "$d" "$R_LOCAL" "$R_DOH")
+    else
+        detect_dns "$d"
+    fi
+
+    # 4) 目标站 Trace 直测（批量模式仅在响应头含 Cloudflare 特征时请求，大幅提速）
+    if ! is_ip "$d" && [ "$R_CODE" != "000" ]; then
+        if [ "$batch" != 1 ] || is_cf_hdr "$hdr"; then
+            tfo=""; if [ -z "$PROXY" ] && [ -n "$sf" ]; then tfo="-$sf"; fi
+            t=$(lcurl ${tfo:+"$tfo"} "https://$d/cdn-cgi/trace")
+            case "$t" in
+                *fl=*)
+                    ip=$(trace_field "$t" ip)
+                    if is_ip "$ip"; then
+                        R_EXIT="$ip"; R_TRACE=1; R_METHOD="Trace直测"
+                        R_TLOC=$(trace_field "$t" loc); R_WARP=$(trace_field "$t" warp); R_COLO=$(trace_field "$t" colo)
+                        if [ -z "$fam" ] && [ -z "$PROXY" ]; then
+                            if is_ip6 "$ip"; then R_STACK="v6"; else R_STACK="v4"; fi
+                            sf="${R_STACK#v}"
+                        fi
                     fi
-                fi
-                ;;
-        esac
+                    ;;
+            esac
+        fi
     fi
 
     # 5) 内核路由追踪
     tip="$R_LOCAL"; [ -z "$tip" ] && tip="$R_DOH"
     if [ -z "$PROXY" ] && [ -n "$tip" ] && route_get "$tip"; then R_DEV="$RT_DEV"; R_SRC="$RT_SRC"; fi
+
+    # 批量模式：不在此处触发外网 GeoIP / 网卡出口查询，交由主进程批量汇总执行
+    if [ "$batch" = 1 ]; then return 0; fi
 
     if [ "$sf" = 6 ]; then def="$DEF6"; ddev="$DEFDEV6"; dsrc="$DEFSRC6"; else def="$DEF4"; ddev="$DEFDEV4"; dsrc="$DEFSRC4"; fi
     [ -n "$PROXY" ] && def="$PROXY_EXIT"
@@ -499,32 +662,18 @@ EOF
     fi
 
     # 7) 分流标记
-    if [ "$R_DNS" = "unlock" ]; then R_FLAG="unlock"
-    elif [ "$R_DNS" = "fakeip" ]; then R_FLAG="fakeip"
-    elif [ "$R_DNS" = "hosts" ]; then R_FLAG="hosts"
-    elif [ "$R_CODE" = "000" ] && [ "$R_TRACE" != 1 ]; then R_FLAG="fail"
-    elif [ -z "$R_EXIT" ]; then R_FLAG="unknown"
-    elif [ -n "$def" ] && [ "$R_EXIT" != "$def" ]; then
-        R_FLAG="split"
-        # 同网卡、同源地址、同 ASN：视为同一出口池（如 WARP 出口池轮换），不算分流
-        if [ -z "$PROXY" ] && [ -n "$R_DEV" ] && [ "$R_DEV" = "$ddev" ] && [ "$R_SRC" = "$dsrc" ]; then
-            g1=$(ip_geo "$R_EXIT"); g2=$(ip_geo "$def")
-            if [ -n "$(asn_of "${g1##*|}")" ] && [ "$(asn_of "${g1##*|}")" = "$(asn_of "${g2##*|}")" ]; then R_FLAG="default"; fi
-        fi
-    else
-        R_FLAG="default"
-    fi
+    R_FLAG=$(compute_flag "$R_DNS" "$R_CODE" "$R_TRACE" "$R_EXIT" "$def" "$R_DEV" "$ddev" "$R_SRC" "$dsrc")
 }
 
 flag_text() {
     case "$1" in
-        split)   printf '%s' "${Y}${W}⚡分流${N}" ;;
-        unlock)  printf '%s' "${M}${W}🔓DNS解锁${N}" ;;
-        hosts)   printf '%s' "${M}🔓hosts指定${N}" ;;
-        fakeip)  printf '%s' "${C}🌀透明代理${N}" ;;
-        fail)    printf '%s' "${R}✖不可达${N}" ;;
-        unknown) printf '%s' "${D}?未知${N}" ;;
-        *)       printf '%s' "${G}默认${N}" ;;
+        split)   printf '%s' "${Y}${W}[分流]${N}" ;;
+        unlock)  printf '%s' "${M}${W}[DNS解锁]${N}" ;;
+        hosts)   printf '%s' "${M}[hosts]${N}" ;;
+        fakeip)  printf '%s' "${C}[透明代理]${N}" ;;
+        fail)    printf '%s' "${R}[不可达]${N}" ;;
+        unknown) printf '%s' "${D}[未知]${N}" ;;
+        *)       printf '%s' "${G}[默认]${N}" ;;
     esac
 }
 
@@ -630,8 +779,16 @@ print_header() {
         printf '  %s %s\n' "$(pad "代理模式" 10)" "${Y}${PROXY}${N}${PROXY_FROM_ENV:+ (来自环境变量)}"
         printf '  %s %s\n' "$(pad "代理出口" 10)" "${C}${PROXY_EXIT:-获取失败}${N}  ${PROXY_EXIT:+$(geo_brief "$PROXY_EXIT")}"
     else
-        printf '  %s %s\n' "$(pad "IPv4 出口" 10)" "${DEF4:+${C}${DEF4}${N}  $(geo_brief "$DEF4")${DEFDEV4:+  ${D}[$DEFDEV4]${N}}}${DEF4:-${D}无${N}}"
-        printf '  %s %s\n' "$(pad "IPv6 出口" 10)" "${DEF6:+${C}${DEF6}${N}  $(geo_brief "$DEF6")${DEFDEV6:+  ${D}[$DEFDEV6]${N}}}${DEF6:-${D}无${N}}"
+        if [ -n "$DEF4" ]; then
+            printf '  %s %s\n' "$(pad "IPv4 出口" 10)" "${C}${DEF4}${N}  $(geo_brief "$DEF4")${DEFDEV4:+  ${D}[$DEFDEV4]${N}}"
+        else
+            printf '  %s %s\n' "$(pad "IPv4 出口" 10)" "${D}无${N}"
+        fi
+        if [ -n "$DEF6" ]; then
+            printf '  %s %s\n' "$(pad "IPv6 出口" 10)" "${C}${DEF6}${N}  $(geo_brief "$DEF6")${DEFDEV6:+  ${D}[$DEFDEV6]${N}}"
+        else
+            printf '  %s %s\n' "$(pad "IPv6 出口" 10)" "${D}无${N}"
+        fi
     fi
     printf '  %s %s\n' "$(pad "本机 DNS" 10)" "$(dns_servers)"
     [ "$HAS_IP_CMD" = 1 ] || printf '  %s %s\n' "$(pad "提示" 10)" "${Y}未检测到 ip 命令，内核路由追踪不可用${N}"
@@ -657,7 +814,7 @@ dns_verdict() {
     case "$R_DNS" in
         fakeip) printf '%s' "${C}FakeIP 地址，流量被透明代理/TUN 接管${N}" ;;
         hosts)  printf '%s' "${M}/etc/hosts 中指定了该域名${N}" ;;
-        unlock) printf '%s' "${M}${W}本机解析与公共 DNS 不同网络 → 疑似 DNS 解锁/劫持${N}"
+        unlock) printf '%s' "${M}${W}本机解析与公共 DNS 不同网络 -> 疑似 DNS 解锁/劫持${N}"
                 printf '\n  %s   %s' "$(pad "" 10)" "${D}本机: $(geo_brief "$R_LOCAL")  |  公共: $(geo_brief "$R_DOH")${N}" ;;
         *)      if [ -z "$R_LOCAL" ]; then printf '%s' "${R}本机解析失败${N}"
                 elif [ "$R_LOCAL" = "$R_DOH" ] || [ -z "$R_DOH" ]; then printf '%s' "${G}一致，未发现 DNS 分流${N}"
@@ -671,7 +828,7 @@ print_detail() {
     elif [ "$R_STACK" = v6 ]; then label="IPv6"; def="$DEF6"
     elif [ "$R_STACK" = v4 ]; then label="IPv4"; def="$DEF4"
     else label="自动"; def="$DEF4"; fi
-    printf '\n%s\n' "${W}${B}▶ ${label} 链路${N}"
+    printf '\n%s\n' "${W}${B}>> ${label} 链路${N}"
     kv "HTTPS连接" "$(code_color "$R_CODE")HTTP ${R_CODE}${N} | 对端 ${R_REMOTE:--} | 延迟 ${R_LAT}"
     kv "DNS解析" "本机 ${R_LOCAL:--}  /  公共DoH ${R_DOH:--}"
     kv "DNS判定" "$(dns_verdict)"
@@ -693,14 +850,14 @@ print_detail() {
         default) kv "分流结论" "$(flag_text default)  与默认出口相同，未走特殊分流" ;;
         *)       kv "分流结论" "$(flag_text "$R_FLAG")" ;;
     esac
-    CONCLUSION="${CONCLUSION}    ${label} → ${C}${R_EXIT:-未知}${N}  $( [ -n "$R_EXIT" ] && geo_brief "$R_EXIT")  $(flag_text "$R_FLAG")
+    CONCLUSION="${CONCLUSION}    ${label} -> ${C}${R_EXIT:-未知}${N}  $( [ -n "$R_EXIT" ] && geo_brief "$R_EXIT")  $(flag_text "$R_FLAG")
 "
 }
 
 report_single() {
     local d="$1" fams="" f l4 o4 l6 o6 pref
     CONCLUSION=""
-    printf '\n%s\n' "${W}🎯 目标: ${C}${d}${N}"
+    printf '\n%s\n' "${W}[目标] ${C}${d}${N}"
     if [ -n "$PROXY" ]; then
         fams="auto"
     elif [ -n "$IP_MODE" ]; then
@@ -718,16 +875,16 @@ report_single() {
     fi
     for f in $fams; do
         [ "$f" = auto ] && f=""
-        analyze "$d" "$f"
+        analyze "$d" "$f" 0
         print_detail
     done
     printf '\n'
     dline
-    printf '  %s\n' "${W}📌 结论：访问 ${C}${d}${N}${W} 的真实出口${N}"
+    printf '  %s\n' "${W}[结论] 访问 ${C}${d}${N}${W} 的真实出口${N}"
     printf '%s' "$CONCLUSION"
     case "$fams" in
         *4*6*)
-            pref=$(ccurl -o /dev/null --max-time 5 -w '%{remote_ip}' "https://$d/")
+            pref=$(ccurl -I -o /dev/null --max-time 4 -w '%{remote_ip}' "https://$d/")
             if is_ip6 "$pref"; then printf '    %s\n' "${D}系统访问该站默认优先使用: IPv6${N}"
             elif is_ip4 "$pref"; then printf '    %s\n' "${D}系统访问该站默认优先使用: IPv4${N}"; fi
             ;;
@@ -736,10 +893,9 @@ report_single() {
 }
 
 # ---------------------------- 批量测试 ----------------------------
-emit_result() { # idx cat name
-    [ -n "$R_EXIT" ] && ip_geo "$R_EXIT" >/dev/null
-    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
-        "$1" "$2" "$3" "$R_DOMAIN" "$R_STACK" "$R_EXIT" "$R_METHOD" "$R_CODE" "$R_LAT" "$R_FLAG" "$R_LOCAL" "$R_DOH"
+emit_raw() { # idx cat name (阶段 1 输出，不触发 GeoIP)
+    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+        "$1" "$2" "$3" "$R_DOMAIN" "$R_STACK" "$R_EXIT" "$R_METHOD" "$R_CODE" "$R_LAT" "$R_DNS" "$R_LOCAL" "$R_DOH" "$R_DEV" "$R_SRC" "$R_TRACE"
 }
 
 progress() { # dir total
@@ -749,7 +905,7 @@ progress() { # dir total
     printf '\r  %s %d/%d ' "${C}测试中...${N}" "$n" "$2" >&2
 }
 
-# 统计当前 shell 仍在运行的后台任务数（在当前 shell 执行 jobs，避免子 shell 差异）→ _RJ
+# 统计当前 shell 仍在运行的后台任务数（在当前 shell 执行 jobs，避免子 shell 差异）-> _RJ
 running_jobs() {
     jobs -rp > "$WORK/.jobs" 2>/dev/null
     _RJ=$(wc -l < "$WORK/.jobs" | tr -d ' ')
@@ -757,31 +913,100 @@ running_jobs() {
 }
 
 run_batch() { # list(分类|名称|域名 多行)
-    local list="$1" dir total i=0 cat name dom res promote ip org cats c ew
+    local list="$1" dir total i=0 cat name dom raw res ipset promote ip org cats c ew t0 elapsed
+    local idx stack ex method code lat dhint lo doh dev src trace sf def ddev dsrc tip dns flag
+    t0=$SECONDS
     dir="$WORK/batch_$RANDOM"; mkdir -p "$dir"
     list=$(printf '%s\n' "$list" | awk -F'|' 'NF>=3 && $3!=""')
     total=$(printf '%s\n' "$list" | grep -c '|')
     if [ "$total" -eq 0 ]; then warn "没有可测试的站点"; return 0; fi
 
+    # 阶段 1：高并发网络探测（无外网 GeoIP 请求）
     while IFS='|' read -r cat name dom; do
         [ -z "$dom" ] && continue
         i=$((i + 1))
         while running_jobs && [ "$_RJ" -ge "$JOBS" ]; do progress "$dir" "$total"; nap; done
         progress "$dir" "$total"
         (
-            analyze "$dom" "$IP_MODE"
-            emit_result "$i" "$cat" "$name" > "$dir/$i.tmp" && mv -f "$dir/$i.tmp" "$dir/$i.res"
+            analyze "$dom" "$IP_MODE" 1
+            emit_raw "$i" "$cat" "$name" > "$dir/$i.tmp" && mv -f "$dir/$i.tmp" "$dir/$i.res"
         ) </dev/null >/dev/null 2>&1 &
     done <<EOF
 $list
 EOF
     while running_jobs && [ "$_RJ" -gt 0 ]; do progress "$dir" "$total"; nap; done
     wait
+
+    raw=$(cat "$dir"/*.res 2>/dev/null | sort -t'|' -k1,1n)
+
+    # 阶段 2a：对命中非默认网卡的唯一 (dev, src, fam) 并发查一次出口 IP
+    if [ -z "$PROXY" ]; then
+        local extdevs
+        extdevs=$(printf '%s\n' "$raw" | awk -F'|' -v d4="$DEFDEV4" -v d6="$DEFDEV6" '
+            $15!="1" && $13!="" && $10!="fakeip" && $10!="hosts" {
+                sf=($5=="v6"?"6":"4"); dd=(sf=="6"?d6:d4);
+                if ($13!=dd && !seen[$13"|"sf]++) print $13"|"$14"|"sf
+            }')
+        if [ -n "$extdevs" ]; then
+            while IFS='|' read -r dev src sf; do
+                [ -z "$dev" ] && continue
+                ( exit_by_dev "$dev" "$src" "$sf" >/dev/null ) </dev/null >/dev/null 2>&1 &
+            done <<EOF
+$extdevs
+EOF
+            wait
+        fi
+    fi
+
+    # 阶段 2b：收集所有待查 IP，一次性批量预取归属地与 ASN
+    [ -t 2 ] && printf '\r\033[K  %s' "${C}批量查询 IP 归属地...${N}" >&2
+    ipset=$(printf '%s\n' "$raw" | awk -F'|' '
+        {
+            if ($6!="") print $6
+            if ($10=="need_geo" || $10=="unlock") { if ($11!="") print $11; if ($12!="") print $12 }
+        }'
+        printf '%s\n%s\n' "$DEF4" "$DEF6"
+        for f in "$WORK"/dev_*; do [ -s "$f" ] && { cat "$f"; echo; }; done
+    )
+    ipset=$(printf '%s\n' "$ipset" | awk 'NF && !s[$0]++')
+    geo_prefetch_batch "$ipset"
     [ -t 2 ] && printf '\r\033[K' >&2
 
-    res=$(cat "$dir"/*.res 2>/dev/null | sort -t'|' -k1,1n)
+    # 阶段 3：利用本地缓存纯内存完成最终分流判定
+    res=""
+    while IFS='|' read -r idx cat name dom stack ex method code lat dhint lo doh dev src trace; do
+        [ -z "$dom" ] && continue
+        sf="${stack#v}"
+        if [ "$sf" = 6 ]; then def="$DEF6"; ddev="$DEFDEV6"; dsrc="$DEFSRC6"; else def="$DEF4"; ddev="$DEFDEV4"; dsrc="$DEFSRC4"; fi
+        [ -n "$PROXY" ] && def="$PROXY_EXIT"
 
-    # 多个不同品牌的域名被本机 DNS 指向同一个非 CDN 地址 → 判定为 DNS 解锁
+        if [ "$dhint" = "need_geo" ]; then dns=$(detect_dns_geo "$lo" "$doh"); else dns="$dhint"; fi
+        tip="$lo"; [ -z "$tip" ] && tip="$doh"
+
+        if [ "$trace" != 1 ]; then
+            if [ -n "$PROXY" ]; then
+                ex="$PROXY_EXIT"; method="代理出口*"
+            elif [ "$dns" = "fakeip" ]; then
+                ex=""; method="FakeIP*"
+            elif [ "$dns" = "unlock" ]; then
+                ex="$lo"; method="DNS解锁*"
+            elif [ -z "$tip" ]; then
+                ex=""; method="解析失败"
+            elif [ -z "$dev" ] || [ "$dev" = "$ddev" ]; then
+                ex="$def"; method="默认路由*"
+            else
+                ex=$(exit_by_dev "$dev" "$src" "${sf:-4}"); method="路由:${dev}*"
+            fi
+        fi
+
+        flag=$(compute_flag "$dns" "$code" "$trace" "$ex" "$def" "$dev" "$ddev" "$src" "$dsrc")
+        res="${res}${idx}|${cat}|${name}|${dom}|${stack}|${ex}|${method}|${code}|${lat}|${flag}|${lo}|${doh}
+"
+    done <<EOF
+$raw
+EOF
+
+    # 多个不同品牌的域名被本机 DNS 指向同一个非 CDN 地址 -> 判定为 DNS 解锁
     promote=$(printf '%s\n' "$res" | awk -F'|' '$11!="" && $11!=$12 && $10!="unlock" && $10!="fakeip" {
         n=split($4,a,"."); s=a[n-1]"."a[n]; if(!seen[$11"|"s]++) cnt[$11]++ } END{for(k in cnt) if(cnt[k]>=2) print k}')
     for ip in $promote; do
@@ -793,42 +1018,44 @@ EOF
     done
 
     ew=$(printf '%s\n' "$res" | awk -F'|' 'BEGIN{m=15} length($6)>m{m=length($6)} END{print m}')
-    cats=$(printf '%s\n' "$res" | awk -F'|' '!s[$2]++{print $2}')
+    cats=$(printf '%s\n' "$res" | awk -F'|' 'NF>=3 && !s[$2]++{print $2}')
     for c in $cats; do
         printf '\n%s\n' "${W}${B}[ $(cat_title "$c") ]${N}"
         printf '  %s%s %s %s %s %s %s %s %s%s\n' "$D" "$(pad "站点" 16)" "$(pad "栈" 3)" "$(pad "出口IP" "$ew")" \
-            "$(pad "地区" 4)" "$(pad "运营商/ASN" 26)" "$(pad "检测方式" 14)" "$(pad "状态" 4)" "$(pad "延迟" 7)" "标记$N"
+            "$(pad "地区" 4)" "$(pad "运营商/ASN" 26)" "$(pad "检测方式" 12)" "$(pad "状态" 4)" "$(pad "延迟" 7)" "标记$N"
         printf '%s\n' "$res" | awk -F'|' -v c="$c" '$2==c' | while IFS='|' read -r _ _ name dom stack ex method code lat flag _ _; do
             local g cc city org2
             g=$(ip_geo "$ex"); IFS='|' read -r cc city org2 <<EOF
 $g
 EOF
-            [ ${#org2} -gt 26 ] && org2="${org2:0:25}…"
+            [ ${#org2} -gt 26 ] && org2="${org2:0:24}.."
             printf '  %s %-3s %s %-4s %s %s %s %-7s %s\n' \
                 "$(pad "$name" 16)" "${stack:--}" "${C}$(pad "${ex:--}" "$ew")${N}" "${cc:--}" "$(pad "${org2:--}" 26)" \
-                "$(pad "${method:--}" 14)" "$(code_color "$code")$(pad "$code" 4)${N}" "$lat" "$(flag_text "$flag")"
+                "$(pad "${method:--}" 12)" "$(code_color "$code")$(pad "$code" 4)${N}" "$lat" "$(flag_text "$flag")"
         done
     done
 
     # 汇总
+    elapsed=$((SECONDS - t0))
     printf '\n'
     dline
-    printf '  %s\n' "${W}📊 出口汇总${N}"
-    printf '%s\n' "$res" | awk -F'|' '{k=($6==""?"未知":$6); if(!(k in n)){o[++m]=k} n[k]++; s[k]=s[k] (s[k]==""?"":", ") $3}
+    printf '  %s\n' "${W}[出口汇总]${N}"
+    printf '%s\n' "$res" | awk -F'|' 'NF>=3 {k=($6==""?"未知":$6); if(!(k in n)){o[++m]=k} n[k]++; s[k]=s[k] (s[k]==""?"":", ") $3}
         END{for(i=1;i<=m;i++) print o[i] "|" n[o[i]] "|" s[o[i]]}' | while IFS='|' read -r ex cnt names; do
         local tag=""
         if [ -n "$PROXY" ] && [ "$ex" = "$PROXY_EXIT" ]; then tag=" ${D}(代理默认出口)${N}"
         elif [ "$ex" = "$DEF4" ] || [ "$ex" = "$DEF6" ]; then tag=" ${D}(本机默认出口)${N}"
         elif [ "$ex" != "未知" ]; then tag=" ${Y}(分流出口)${N}"; fi
         printf '  %s %s%s\n' "${C}${W}$(pad "$ex" "$ew")${N}" "$( [ "$ex" != "未知" ] && geo_brief "$ex")" "$tag"
-        printf '    %s\n' "${D}← ($cnt) $names${N}"
+        printf '    %s\n' "${D}<- ($cnt) $names${N}"
     done
     local ns nu nf
     ns=$(printf '%s\n' "$res" | awk -F'|' '$10=="split"' | grep -c '|')
     nu=$(printf '%s\n' "$res" | awk -F'|' '$10=="unlock"||$10=="hosts"' | grep -c '|')
     nf=$(printf '%s\n' "$res" | awk -F'|' '$10=="fail"' | grep -c '|')
     line
-    printf '  共 %s 个站点 | %s %s 个 | %s %s 个 | %s %s 个\n' "$total" "$(flag_text split)" "$ns" "$(flag_text unlock)" "$nu" "$(flag_text fail)" "$nf"
+    printf '  共 %s 个站点 (耗时 %ss) | %s %s 个 | %s %s 个 | %s %s 个\n' \
+        "$total" "$elapsed" "$(flag_text split)" "$ns" "$(flag_text unlock)" "$nu" "$(flag_text fail)" "$nf"
     printf '  %s\n' "${D}说明: 检测方式带 * 为推断结果；Trace直测 为目标站直接回显，最可靠。状态 403 多为站点反爬/风控，不代表被封锁。${N}"
     dline
 }
@@ -875,10 +1102,10 @@ $custom"
 list_sites() {
     local c
     for c in $(cat_list); do
-        printf '\n%s  %s\n' "${W}$(cat_title "$c")${N}" "${D}(-c $c)${N}"
+        printf '\n%s  %s\n' "${W}[$(cat_title "$c")]${N}" "${D}(-c $c)${N}"
         printf '%s\n' "$SITES" | awk -F'|' -v c="$c" '$1==c{printf "    %-18s %s\n", $2, $3}'
     done
-    printf '\n%s\n' "${D}自定义站点: 编辑 $SITES_CONF ，格式「分类|显示名|域名」${N}"
+    printf '\n%s\n' "${D}自定义站点: 编辑 $SITES_CONF ，格式: 分类|显示名|域名${N}"
 }
 
 # ---------------------------- 交互菜单 ----------------------------
@@ -890,19 +1117,19 @@ test_one() {
 }
 
 menu() {
-    local cats ch i n c sel dm
+    local cats ch i n dm
     cats=($(cat_list))
     n=${#cats[@]}
     while true; do
         printf '\n%s\n' "${W}请选择测试项目：${N}"
-        printf '  %s\n' "${G}1.${N} 🔍 输入域名测试"
+        printf '  %s\n' "${G}1.${N} 输入域名测试"
         i=0
         while [ "$i" -lt "$n" ]; do
             printf '  %s %s\n' "${G}$((i + 2)).${N}" "$(cat_title "${cats[$i]}")"
             i=$((i + 1))
         done
-        printf '  %s %s\n' "${G}$((n + 2)).${N}" "🚀 全部测试"
-        printf '  %s %s\n' "${G}l.${N}" "📋 查看内置站点清单"
+        printf '  %s %s\n' "${G}$((n + 2)).${N}" "全部测试"
+        printf '  %s %s\n' "${G}l.${N}" "查看内置站点清单"
         printf '  %s %s\n' "${G}0.${N}" "退出"
         printf '%s' "${W}请输入选项: ${N}"
         read -r ch || { printf '\n'; return 0; }
@@ -953,7 +1180,7 @@ do_update() {
     if [ "$newv" = "$VERSION" ]; then info "当前已是最新版本 v$VERSION"; rm -f "$tmp"; return 0; fi
     if cat "$tmp" > "$self" 2>/dev/null; then
         chmod +x "$self" 2>/dev/null
-        info "更新成功: v$VERSION → v$newv"
+        info "更新成功: v$VERSION -> v$newv"
     else
         rm -f "$tmp"; die "无写入权限 ($self)，请使用 sudo cs --update"
     fi
